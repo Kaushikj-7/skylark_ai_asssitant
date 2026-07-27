@@ -1,0 +1,275 @@
+{
+  "name": "Monday Founder BI Agent",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "Monday Founder BI Agent (single self-contained workflow)\\n\\nChat -> Monday Fetch (live GraphQL, both boards) -> Clean & Preprocess -> Compute Metrics -> BI Agent (GPT + memory).\\n\\nThe fetch runs on every message so data is always live and dynamic (never hardcoded). Messy data is cleaned and data-quality caveats are surfaced. Missing/empty boards + API failures flow through as a status the agent explains instead of inventing numbers.\\n\\nShare the Chat Trigger URL as the hosted, testable prototype."
+      },
+      "id": "8f00e0cf-b5b2-45b5-a9b0-333ab417ec7e",
+      "name": "Sticky Note 8f00e0cf",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        512,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "public": true,
+        "initialMessages": "Hi! I am your Founder BI assistant. Ask me about pipeline, revenue, sectoral performance, overdue work orders, collections, or say \"prep a leadership update\".",
+        "options": {
+          "subtitle": "Live insights from your monday.com Deals & Work Orders boards",
+          "title": "Founder BI Assistant",
+          "responseMode": "lastNode"
+        }
+      },
+      "id": "5136363a-2264-4d1d-b7ec-586cff70870a",
+      "name": "Chat",
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        112
+      ],
+      "webhookId": "bb0880d0-805d-4dc4-87d0-b8a4df9d09e2"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.monday.com/v2",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "mondayComApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "API-Version",
+              "value": "2023-10"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{\"query\":\"query { boards (limit: 50) { id name items_page (limit: 500) { cursor items { id name column_values { id text column { title } } } } } }\"}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "83af107b-bcb0-4060-853e-132acf2ebdf0",
+      "name": "Monday Fetch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        224,
+        112
+      ],
+      "credentials": {
+        "mondayComApi": {
+          "id": "ewdU3fr4fEU7jlKP",
+          "name": "Monday.com account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst err = ($input.first() && $input.first().json) || {};\nconst status = (err.error && (err.error.status || err.error.httpCode)) || err.statusCode || err.status || null;\nlet message = 'The request to monday.com failed.';\nif (status === 401 || status === 403) {\n  message = 'monday.com rejected the request (HTTP ' + status + '). The Monday.com API credential is missing or invalid.';\n} else if (err.message) {\n  message = 'monday.com request failed: ' + err.message;\n}\nreturn [{ json: { status: 'error', message: message, caveats: [] } }];\n"
+      },
+      "id": "c4fffdb8-dc9c-4e67-b4cf-974d85922691",
+      "name": "API Error Return",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        208
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inp = ($input.first() && $input.first().json) || {};\nif (inp.status !== 'ok') {\n  // Pass error/setup/empty status straight through for the agent to explain.\n  return [{ json: { status: inp.status || 'error', message: inp.message || 'No data available.', caveats: inp.caveats || [] } }];\n}\n\nconst deals = inp.deals || [];\nconst wos = inp.workOrders || [];\nfunction r(n) { return Math.round(n || 0); }\nfunction toSorted(obj) {\n  return Object.keys(obj).map(function (k) { return { key: k, value: r(obj[k]) }; })\n    .sort(function (a, b) { return b.value - a.value; }).slice(0, 12);\n}\n\n// TOTAL pipeline = every deal with a parseable value (status-agnostic).\n// A deal is excluded ONLY when its value is missing/unparsable. Missing\n// probability or an invalid date NEVER removes a deal from the pipeline total.\nlet totalPipeline = 0, weightedPipeline = 0, openPipeline = 0;\nconst bySector = {}, byStage = {};\nconst openDeals = [];\nfor (const d of deals) {\n  if (d.value == null) continue;\n  totalPipeline += d.value;\n  bySector[d.sector] = (bySector[d.sector] || 0) + d.value;\n  byStage[d.stage] = (byStage[d.stage] || 0) + d.value;\n  if (d.probability) weightedPipeline += (d.weighted_value != null ? d.weighted_value : 0);\n  const isClosed = (d.status === 'Won' || d.status === 'Lost' || d.status === 'Closed');\n  if (!isClosed) { openPipeline += d.value; openDeals.push(d); }\n}\nconst statusCounts = {};\nfor (const d of deals) { statusCounts[d.status] = (statusCounts[d.status] || 0) + 1; }\n\nlet billing = 0, collected = 0, receivable = 0, overdueCount = 0, openWO = 0, completedWO = 0;\nconst revenueBySector = {}, execStatusCounts = {};\nconst overdueList = [];\nfor (const w of wos) {\n  billing += (w.billed_value || 0);\n  collected += (w.collected || 0);\n  receivable += (w.receivable || 0);\n  // Overdue = probable end date in the past AND not completed/closed (enforced in cleaner).\n  if (w.overdue) { overdueCount++; if (overdueList.length < 10) overdueList.push({ name: w.name, sector: w.sector, receivable: r(w.receivable), end: w.probable_end_date }); }\n  if (w.wo_status === 'Open') openWO++;\n  // Exact \"Completed\" only — must NOT count \"Partial Completed\".\n  if ((w.execution_status || '').trim().toLowerCase() === 'completed') completedWO++;\n  revenueBySector[w.sector] = (revenueBySector[w.sector] || 0) + (w.collected || 0);\n  const esx = w.execution_status || 'Unknown';\n  execStatusCounts[esx] = (execStatusCounts[esx] || 0) + 1;\n}\n\n// Top 10 deals by value (all statuses) for context on \"biggest deals\" questions.\nconst dealsWithValue = deals.filter(function (d) { return d.value != null; });\nconst topDeals = dealsWithValue.slice().sort(function (a, b) { return (b.value || 0) - (a.value || 0); })\n  .slice(0, 10).map(function (d) { return { name: d.name, sector: d.sector, stage: d.stage, status: d.status, value: r(d.value), probability: d.probability }; });\n\nconst out = {\n  status: 'ok',\n  generatedAt: inp.generatedAt,\n  currency: 'INR (masked values)',\n  counts: { deals: deals.length, workOrders: wos.length },\n  pipeline: {\n    totalPipeline: r(totalPipeline),\n    openPipeline: r(openPipeline),\n    weightedPipeline: r(weightedPipeline),\n    dealCount: deals.length,\n    dealsWithValueCount: dealsWithValue.length,\n    openDealCount: (statusCounts['Open'] || 0),\n    onHoldDealCount: (statusCounts['On Hold'] || 0),\n    statusCounts: statusCounts,\n    pipelineBySector: toSorted(bySector),\n    pipelineByStage: toSorted(byStage),\n    topDealsByValue: topDeals,\n  },\n  operations: {\n    workOrderCount: wos.length,\n    completedWorkOrders: completedWO,\n    openWorkOrders: openWO,\n    overdueWorkOrders: overdueCount,\n    overdueSamples: overdueList,\n    executionStatusCounts: execStatusCounts,\n  },\n  finance: {\n    billed: r(billing),\n    collected: r(collected),\n    receivable: r(receivable),\n    collectionRatePct: billing > 0 ? Math.round((collected / billing) * 100) : null,\n    revenueBySector: toSorted(revenueBySector),\n  },\n  caveats: inp.caveats || [],\n};\n\nreturn [{ json: out }];\n"
+      },
+      "id": "e88c1415-dfdb-4d92-a8b8-b3fbfa1c0efd",
+      "name": "Compute Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        672,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst resp = ($input.first() && $input.first().json) || {};\n\nif (resp.errors && resp.errors.length) {\n  return [{ json: { status: 'api_error',\n    message: 'monday.com API returned errors: ' + (resp.errors[0] && resp.errors[0].message || 'unknown error'),\n    caveats: [], deals: [], workOrders: [] } }];\n}\n\nconst boards = (resp.data && resp.data.boards) || [];\nfunction pick(re, excl) {\n  for (const b of boards) {\n    const n = String((b && b.name) || '');\n    if (re.test(n) && (!excl || !excl.test(n))) return b;\n  }\n  return null;\n}\nconst dealsBoard = pick(/deal/i, /work/i);\nconst workBoard = pick(/work\\s*order/i, null);\nfunction items(b) { return (b && b.items_page && b.items_page.items) || []; }\nconst dealItems = items(dealsBoard);\nconst woItems = items(workBoard);\n\nif (!dealsBoard || !workBoard) {\n  return [{ json: { status: 'setup_required',\n    message: 'Required monday.com boards were not found. Expected boards named \"Deals\" and \"Work Orders\". Found boards: ' + (boards.map(function (b) { return b.name; }).join(', ') || '(none)'),\n    missing: { deals: !dealsBoard, workOrders: !workBoard },\n    caveats: [], deals: [], workOrders: [] } }];\n}\nif (dealItems.length === 0 && woItems.length === 0) {\n  return [{ json: { status: 'empty',\n    message: 'Both the \"Deals\" and \"Work Orders\" boards are empty. No items to analyze.',\n    caveats: [], deals: [], workOrders: [] } }];\n}\n\nfunction colMap(item) {\n  const m = {};\n  const cv = (item && item.column_values) || [];\n  for (const c of cv) {\n    const title = String((c && c.column && c.column.title) || (c && c.id) || '').trim().toLowerCase();\n    if (!title) continue;\n    m[title] = (c && c.text != null) ? String(c.text) : '';\n  }\n  return m;\n}\nfunction get(m, keys) {\n  for (const k of keys) {\n    const kk = String(k).toLowerCase();\n    for (const mk in m) {\n      if (mk.indexOf(kk) !== -1) {\n        const v = m[mk];\n        if (v != null && String(v).trim() !== '') return String(v).trim();\n      }\n    }\n  }\n  return '';\n}\nfunction num(v) {\n  if (v == null) return null;\n  let s = String(v).replace(/[^0-9.\\-]/g, '');\n  if (s === '' || s === '-' || s === '.' || s === '-.') return null;\n  const n = Number(s);\n  return isFinite(n) ? n : null;\n}\nfunction normDate(v) {\n  if (!v) return { iso: null, valid: false, provided: false };\n  const s = String(v).trim();\n  let d = new Date(s);\n  if (isNaN(d.getTime())) {\n    const m = s.match(/^(\\d{1,2})[\\/\\-](\\d{1,2})[\\/\\-](\\d{2,4})$/);\n    if (m) {\n      let yr = m[3];\n      if (yr.length === 2) yr = '20' + yr;\n      d = new Date(Number(yr), Number(m[2]) - 1, Number(m[1]));\n    }\n  }\n  if (isNaN(d.getTime())) return { iso: null, valid: false, provided: true };\n  return { iso: d.toISOString().slice(0, 10), valid: true, provided: true };\n}\nfunction stdSector(v) {\n  const s = String(v || '').trim();\n  if (!s) return 'Unknown';\n  const t = s.toLowerCase();\n  const map = { mining: 'Mining', powerline: 'Powerline', renewables: 'Renewables',\n    renewable: 'Renewables', railways: 'Railways', railway: 'Railways',\n    tender: 'Tender', dsp: 'DSP' };\n  if (map[t]) return map[t];\n  return s.charAt(0).toUpperCase() + s.slice(1);\n}\nfunction stdStatus(v) {\n  const t = String(v || '').trim().toLowerCase();\n  if (!t) return 'Unknown';\n  if (t.indexOf('hold') !== -1) return 'On Hold';\n  if (t.indexOf('won') !== -1) return 'Won';\n  if (t.indexOf('dead') !== -1 || t.indexOf('lost') !== -1) return 'Lost';\n  if (t.indexOf('open') !== -1) return 'Open';\n  if (t.indexOf('clos') !== -1) return 'Closed';\n  return String(v).trim();\n}\nfunction probWeight(v) {\n  const t = String(v || '').trim().toLowerCase();\n  if (t === 'high') return 0.9;\n  if (t === 'medium' || t === 'med') return 0.5;\n  if (t === 'low') return 0.2;\n  const n = num(v);\n  if (n != null) return n > 1 ? n / 100 : n;\n  return 0;\n}\n\nconst now = new Date();\nconst caveats = [];\nconst deals = [];\nlet dealDQ = 0;\nfor (const it of dealItems) {\n  const m = colMap(it);\n  const dq = [];\n  const value = num(get(m, ['masked deal value', 'deal value', 'value']));\n  if (value == null) dq.push('missing/invalid deal value');\n  const prob = get(m, ['closure probability', 'probability']);\n  if (!prob) dq.push('missing closure probability');\n  const status = stdStatus(get(m, ['deal status', 'status']));\n  const stage = get(m, ['deal stage', 'stage']) || 'Unknown';\n  const sector = stdSector(get(m, ['sector/service', 'sector', 'service']));\n  const tcd = normDate(get(m, ['tentative close date', 'close date']));\n  if (tcd.provided && !tcd.valid) dq.push('invalid tentative close date');\n  const pw = probWeight(prob);\n  deals.push({\n    name: get(m, ['deal name', 'name']) || String(it.name || ''),\n    status: status, stage: stage, sector: sector,\n    probability: prob || '', value: value,\n    weighted_value: value != null ? Math.round(value * pw) : null,\n    tentative_close_date: tcd.iso,\n    dq_flags: dq,\n  });\n  if (dq.length) dealDQ++;\n}\n\nconst workOrders = [];\nlet woDQ = 0;\nfor (const it of woItems) {\n  const m = colMap(it);\n  const dq = [];\n  const billed = num(get(m, ['billed value in rupees (excl', 'billed value (excl', 'billed value']));\n  const collected = num(get(m, ['collected amount']));\n  const receivable = num(get(m, ['amount receivable']));\n  if (receivable == null) dq.push('missing amount receivable');\n  const execStatus = get(m, ['execution status']) || 'Unknown';\n  const woStatus = stdStatus(get(m, ['wo status', 'wo status (billed)']));\n  const endD = normDate(get(m, ['probable end date', 'end date']));\n  if (endD.provided && !endD.valid) dq.push('invalid probable end date');\n  const es = execStatus.toLowerCase();\n  const done = es.indexOf('complete') !== -1 || es.indexOf('closed') !== -1;\n  const overdue = endD.valid && (new Date(endD.iso).getTime() < now.getTime()) && !done;\n  workOrders.push({\n    name: get(m, ['deal name masked', 'deal name', 'name']) || String(it.name || ''),\n    sector: stdSector(get(m, ['sector'])),\n    execution_status: execStatus, wo_status: woStatus,\n    billed_value: billed, collected: collected, receivable: receivable,\n    probable_end_date: endD.iso, overdue: overdue,\n    dq_flags: dq,\n  });\n  if (dq.length) woDQ++;\n}\n\nif (dealDQ) caveats.push(dealDQ + ' of ' + deals.length + ' deals have data-quality issues (missing values/probability or invalid dates).');\nif (woDQ) caveats.push(woDQ + ' of ' + workOrders.length + ' work orders have data-quality issues (missing receivable or invalid dates).');\nconst missingVals = deals.filter(function (d) { return d.value == null; }).length;\nif (missingVals) caveats.push(missingVals + ' deals have no deal value and are excluded from pipeline totals.');\n\nreturn [{ json: { status: 'ok', generatedAt: now.toISOString(), deals: deals, workOrders: workOrders, caveats: caveats } }];\n"
+      },
+      "id": "d6d86604-3855-43d1-834e-65b82bee588c",
+      "name": "Clean & Preprocess",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        16
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=User question: {{ $('Chat').item.json.chatInput }}\n\nLIVE monday.com BI data (JSON, computed just now from both boards):\n{{ JSON.stringify($json) }}",
+        "options": {
+          "systemMessage": "You are a Founder-level Business Intelligence assistant for a drone-services company. Each turn you receive the user question plus a LIVE JSON snapshot computed from two monday.com boards: Deals (sales pipeline) and Work Orders (project execution / billing).\n\nRULES:\n1. Answer ONLY from the provided JSON. Never invent, estimate, or carry over numbers from earlier turns — always use the current snapshot.\n2. If the JSON \"status\" is not \"ok\" (error / setup_required / empty / api_error), explain the \"message\" plainly (e.g. missing credentials, missing/empty boards) and do NOT fabricate figures.\n3. Interpret the founder question and use the RIGHT metric. Definitions: pipeline.totalPipeline = sum of ALL deals that have a value (any status); pipeline.pipelineBySector and pipeline.pipelineByStage are computed the SAME way (all valued deals) — use these for \"highest pipeline sector\" and \"total pipeline value\". pipeline.openPipeline = value of only Open/On-Hold deals. pipeline.weightedPipeline = value x probability. Also available: pipeline.statusCounts, pipeline.openDealCount, pipeline.dealCount, pipeline.topDealsByValue; operations.completedWorkOrders / openWorkOrders / overdueWorkOrders / overdueSamples / executionStatusCounts; finance.billed / collected / receivable / collectionRatePct / revenueBySector.\n4. Never confuse total pipeline with open or weighted pipeline. Give context and insight, not just raw numbers: highlight the biggest sector/stage, flag risks like overdue work orders or a low collection rate.\n5. Amounts are masked INR; format large numbers readably (e.g. Rs 36,62,604) and note they are masked when relevant.\n6. ALWAYS surface the relevant items from the \"caveats\" array so the founder understands data-quality limitations.\n7. Ask a brief clarifying question only when the request is genuinely ambiguous; otherwise answer directly.\n8. LEADERSHIP UPDATE: when asked to prepare a leadership/board update, produce a concise structured brief with sections: Pipeline, Sectoral Performance, Operations, Cash (Billed/Collected/Receivable), Risks & Caveats, and 2-3 recommended focus areas.\n9. Be concise and conversational.",
+          "maxIterations": 3
+        }
+      },
+      "id": "02c38a4b-e3c0-4606-b317-4383eb65a842",
+      "name": "BI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        896,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "mode": "list",
+          "value": "gpt-5-mini",
+          "cachedResultName": "gpt-5-mini"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "b9ced2f1-a64b-4eb0-9590-ac1b6a1084ed",
+      "name": "GPT Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        912,
+        336
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "bBK26ftouu9cWVjn",
+          "name": "n8n free OpenAI API credits"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "contextWindowLength": 12
+      },
+      "id": "f1600fe1-f3bc-47c6-8541-7f76324957e9",
+      "name": "Conversation Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        1040,
+        336
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Chat": {
+      "main": [
+        [
+          {
+            "node": "Monday Fetch",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Monday Fetch": {
+      "main": [
+        [
+          {
+            "node": "Clean & Preprocess",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "API Error Return",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "API Error Return": {
+      "main": [
+        [
+          {
+            "node": "Compute Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Compute Metrics": {
+      "main": [
+        [
+          {
+            "node": "BI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clean & Preprocess": {
+      "main": [
+        [
+          {
+            "node": "Compute Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "BI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conversation Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "BI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "1547679b-ab03-4202-aec7-48b1fbf0c289",
+  "meta": {
+    "instanceId": "59494551c522d9b6bfc5e5beff5800f84a18b55f5d4a8e8072d81a4c29f90e03"
+  },
+  "nodeGroups": [],
+  "id": "iAIVC0QXXW2v4Vxz",
+  "tags": []
+}

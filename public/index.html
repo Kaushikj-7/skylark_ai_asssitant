@@ -1,0 +1,521 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Skylark AI Assistant — Founder-level Business Intelligence powered by live monday.com data">
+  <title>Skylark AI — Founder BI Assistant</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+    :root {
+      --bg-primary: #0a0e1a;
+      --bg-secondary: #111827;
+      --bg-card: #1a1f35;
+      --bg-input: #1e2540;
+      --bg-user-msg: #2563eb;
+      --bg-agent-msg: #1e293b;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --text-muted: #64748b;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.3);
+      --success: #22c55e;
+      --border: rgba(255, 255, 255, 0.06);
+      --radius: 16px;
+      --radius-sm: 10px;
+      --shadow: 0 4px 24px rgba(0, 0, 0, 0.4);
+    }
+
+    body {
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      background: var(--bg-primary);
+      color: var(--text-primary);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    /* ─── Header ─── */
+    .header {
+      background: linear-gradient(135deg, #1e3a5f 0%, #0f172a 50%, #1a1040 100%);
+      border-bottom: 1px solid var(--border);
+      padding: 18px 24px;
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      flex-shrink: 0;
+      position: relative;
+      overflow: hidden;
+    }
+    .header::before {
+      content: '';
+      position: absolute;
+      top: -50%;
+      left: -20%;
+      width: 60%;
+      height: 200%;
+      background: radial-gradient(ellipse, rgba(59,130,246,0.08) 0%, transparent 70%);
+      pointer-events: none;
+    }
+    .header-icon {
+      width: 44px;
+      height: 44px;
+      background: linear-gradient(135deg, var(--accent), #8b5cf6);
+      border-radius: 12px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      flex-shrink: 0;
+      box-shadow: 0 0 20px var(--accent-glow);
+    }
+    .header-text h1 {
+      font-size: 17px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      color: var(--text-primary);
+    }
+    .header-text p {
+      font-size: 12px;
+      color: var(--text-secondary);
+      margin-top: 2px;
+    }
+    .status-badge {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--success);
+      background: rgba(34, 197, 94, 0.1);
+      padding: 5px 12px;
+      border-radius: 20px;
+      border: 1px solid rgba(34, 197, 94, 0.2);
+    }
+    .status-dot {
+      width: 7px;
+      height: 7px;
+      background: var(--success);
+      border-radius: 50%;
+      animation: pulse-dot 2s ease-in-out infinite;
+    }
+    @keyframes pulse-dot {
+      0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34,197,94,0.4); }
+      50% { opacity: 0.7; box-shadow: 0 0 0 5px rgba(34,197,94,0); }
+    }
+
+    /* ─── Chat Area ─── */
+    .chat-container {
+      flex: 1;
+      overflow-y: auto;
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      scroll-behavior: smooth;
+    }
+    .chat-container::-webkit-scrollbar { width: 5px; }
+    .chat-container::-webkit-scrollbar-track { background: transparent; }
+    .chat-container::-webkit-scrollbar-thumb { background: var(--text-muted); border-radius: 10px; }
+
+    /* ─── Messages ─── */
+    .message {
+      max-width: 80%;
+      animation: msg-in 0.3s ease-out;
+    }
+    @keyframes msg-in {
+      from { opacity: 0; transform: translateY(10px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    .message.user {
+      align-self: flex-end;
+    }
+    .message.agent {
+      align-self: flex-start;
+    }
+    .message .bubble {
+      padding: 14px 18px;
+      border-radius: var(--radius);
+      font-size: 14px;
+      line-height: 1.65;
+      word-wrap: break-word;
+    }
+    .message.user .bubble {
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      border-bottom-right-radius: 4px;
+      color: #fff;
+    }
+    .message.agent .bubble {
+      background: var(--bg-agent-msg);
+      border: 1px solid var(--border);
+      border-bottom-left-radius: 4px;
+      color: var(--text-primary);
+    }
+    .message .bubble strong { font-weight: 600; color: #93c5fd; }
+    .message.user .bubble strong { color: #fff; }
+    .message .bubble ul, .message .bubble ol {
+      margin: 6px 0 6px 18px;
+    }
+    .message .bubble li {
+      margin-bottom: 4px;
+    }
+    .message .bubble p + p { margin-top: 8px; }
+    .message .bubble h1, .message .bubble h2, .message .bubble h3 {
+      margin: 10px 0 6px;
+      font-weight: 600;
+      color: #60a5fa;
+    }
+    .message .bubble h1 { font-size: 16px; }
+    .message .bubble h2 { font-size: 15px; }
+    .message .bubble h3 { font-size: 14px; }
+    .message .timestamp {
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      padding: 0 4px;
+    }
+    .message.user .timestamp { text-align: right; }
+
+    /* ─── Welcome ─── */
+    .welcome {
+      text-align: center;
+      padding: 40px 20px 10px;
+      animation: msg-in 0.5s ease-out;
+    }
+    .welcome-icon {
+      width: 64px;
+      height: 64px;
+      background: linear-gradient(135deg, var(--accent), #8b5cf6);
+      border-radius: 20px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 30px;
+      margin-bottom: 16px;
+      box-shadow: 0 0 40px var(--accent-glow);
+    }
+    .welcome h2 {
+      font-size: 20px;
+      font-weight: 700;
+      margin-bottom: 6px;
+    }
+    .welcome p {
+      font-size: 13px;
+      color: var(--text-secondary);
+      max-width: 420px;
+      margin: 0 auto 20px;
+      line-height: 1.5;
+    }
+
+    /* ─── Chips ─── */
+    .chips {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .chip {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      color: var(--text-secondary);
+      padding: 8px 16px;
+      border-radius: 20px;
+      font-size: 12.5px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .chip:hover {
+      background: rgba(59,130,246,0.15);
+      border-color: var(--accent);
+      color: var(--text-primary);
+      transform: translateY(-1px);
+    }
+
+    /* ─── Typing Indicator ─── */
+    .typing {
+      display: none;
+      align-self: flex-start;
+      padding: 14px 18px;
+      background: var(--bg-agent-msg);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      border-bottom-left-radius: 4px;
+      gap: 5px;
+      align-items: center;
+      animation: msg-in 0.3s ease-out;
+    }
+    .typing.visible { display: flex; }
+    .typing span {
+      width: 7px;
+      height: 7px;
+      background: var(--text-muted);
+      border-radius: 50%;
+      animation: bounce 1.4s infinite ease-in-out;
+    }
+    .typing span:nth-child(2) { animation-delay: 0.16s; }
+    .typing span:nth-child(3) { animation-delay: 0.32s; }
+    @keyframes bounce {
+      0%, 80%, 100% { transform: scale(0.6); opacity: 0.4; }
+      40% { transform: scale(1); opacity: 1; }
+    }
+
+    /* ─── Input Bar ─── */
+    .input-bar {
+      flex-shrink: 0;
+      padding: 16px 24px 20px;
+      background: var(--bg-secondary);
+      border-top: 1px solid var(--border);
+    }
+    .input-wrap {
+      display: flex;
+      align-items: flex-end;
+      gap: 10px;
+      background: var(--bg-input);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 6px 6px 6px 18px;
+      transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .input-wrap:focus-within {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+    .input-wrap textarea {
+      flex: 1;
+      background: none;
+      border: none;
+      outline: none;
+      color: var(--text-primary);
+      font-family: inherit;
+      font-size: 14px;
+      resize: none;
+      max-height: 120px;
+      min-height: 24px;
+      line-height: 1.5;
+      padding: 8px 0;
+    }
+    .input-wrap textarea::placeholder { color: var(--text-muted); }
+    .send-btn {
+      width: 42px;
+      height: 42px;
+      background: linear-gradient(135deg, #2563eb, #3b82f6);
+      border: none;
+      border-radius: 12px;
+      color: #fff;
+      font-size: 18px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: transform 0.15s, opacity 0.2s;
+      flex-shrink: 0;
+    }
+    .send-btn:hover { transform: scale(1.05); }
+    .send-btn:active { transform: scale(0.95); }
+    .send-btn:disabled { opacity: 0.4; cursor: not-allowed; transform: none; }
+
+    .footer-note {
+      text-align: center;
+      font-size: 10.5px;
+      color: var(--text-muted);
+      margin-top: 8px;
+    }
+
+    /* ─── Responsive ─── */
+    @media (max-width: 640px) {
+      .message { max-width: 92%; }
+      .header { padding: 14px 16px; }
+      .chat-container { padding: 16px; }
+      .input-bar { padding: 12px 16px 16px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <div class="header">
+    <div class="header-icon">🤖</div>
+    <div class="header-text">
+      <h1>Skylark AI — Founder BI Assistant</h1>
+      <p>Live insights from monday.com Deals &amp; Work Orders</p>
+    </div>
+    <div class="status-badge">
+      <span class="status-dot"></span>
+      Online
+    </div>
+  </div>
+
+  <!-- Chat Messages -->
+  <div class="chat-container" id="chatContainer">
+    <div class="welcome">
+      <div class="welcome-icon">📊</div>
+      <h2>Welcome, Founder</h2>
+      <p>Ask me anything about your pipeline, revenue, operations, or collections. I query your monday.com boards live on every message.</p>
+      <div class="chips">
+        <div class="chip" onclick="sendChip(this)">Which sector has the highest pipeline?</div>
+        <div class="chip" onclick="sendChip(this)">How many open deals and completed WOs?</div>
+        <div class="chip" onclick="sendChip(this)">Prepare a leadership update</div>
+        <div class="chip" onclick="sendChip(this)">What's our collection rate?</div>
+        <div class="chip" onclick="sendChip(this)">Any overdue work orders?</div>
+        <div class="chip" onclick="sendChip(this)">Top 5 deals by value</div>
+      </div>
+    </div>
+    <div class="typing" id="typing">
+      <span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <!-- Input -->
+  <div class="input-bar">
+    <div class="input-wrap">
+      <textarea id="userInput" rows="1" placeholder="Ask a business question..." 
+                onkeydown="handleKey(event)" oninput="autoGrow(this)"></textarea>
+      <button class="send-btn" id="sendBtn" onclick="sendMessage()">➤</button>
+    </div>
+    <div class="footer-note">Powered by n8n + GPT · Data from live monday.com boards</div>
+  </div>
+
+  <script>
+    // ─── CONFIGURATION ───────────────────────────────────────────────
+    // Replace this URL with your n8n chat webhook URL:
+    const WEBHOOK_URL = 'https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat';
+    // ─────────────────────────────────────────────────────────────────
+
+    const chatContainer = document.getElementById('chatContainer');
+    const userInput = document.getElementById('userInput');
+    const sendBtn = document.getElementById('sendBtn');
+    const typingEl = document.getElementById('typing');
+
+    let sessionId = localStorage.getItem('bi_session') || crypto.randomUUID();
+    localStorage.setItem('bi_session', sessionId);
+    let sending = false;
+
+    function autoGrow(el) {
+      el.style.height = 'auto';
+      el.style.height = Math.min(el.scrollHeight, 120) + 'px';
+    }
+
+    function handleKey(e) {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        sendMessage();
+      }
+    }
+
+    function sendChip(el) {
+      userInput.value = el.textContent;
+      sendMessage();
+    }
+
+    function scrollBottom() {
+      chatContainer.scrollTop = chatContainer.scrollHeight;
+    }
+
+    function timeStr() {
+      return new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+
+    function renderMarkdown(text) {
+      // Simple markdown: bold, italic, headings, bullets, numbered lists
+      let html = text
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em>$1</em>')
+        .replace(/^### (.+)$/gm, '<h3>$1</h3>')
+        .replace(/^## (.+)$/gm, '<h2>$1</h2>')
+        .replace(/^# (.+)$/gm, '<h1>$1</h1>');
+      // Convert bullet lines
+      html = html.replace(/^[\-\•\*] (.+)$/gm, '<li>$1</li>');
+      html = html.replace(/(<li>.*<\/li>)/gs, '<ul>$1</ul>');
+      // Remove duplicate nested <ul>
+      html = html.replace(/<\/ul>\s*<ul>/g, '');
+      // Convert numbered lists
+      html = html.replace(/^\d+\.\s+(.+)$/gm, '<li>$1</li>');
+      // Paragraphs
+      html = html.replace(/\n{2,}/g, '</p><p>');
+      html = html.replace(/\n/g, '<br>');
+      return '<p>' + html + '</p>';
+    }
+
+    function addMessage(role, text) {
+      const welcome = chatContainer.querySelector('.welcome');
+      if (welcome) welcome.remove();
+
+      const div = document.createElement('div');
+      div.className = 'message ' + role;
+      const bubble = document.createElement('div');
+      bubble.className = 'bubble';
+      if (role === 'agent') {
+        bubble.innerHTML = renderMarkdown(text);
+      } else {
+        bubble.textContent = text;
+      }
+      const ts = document.createElement('div');
+      ts.className = 'timestamp';
+      ts.textContent = timeStr();
+      div.appendChild(bubble);
+      div.appendChild(ts);
+      chatContainer.insertBefore(div, typingEl);
+      scrollBottom();
+    }
+
+    async function sendMessage() {
+      const text = userInput.value.trim();
+      if (!text || sending) return;
+      sending = true;
+      sendBtn.disabled = true;
+      userInput.value = '';
+      autoGrow(userInput);
+
+      addMessage('user', text);
+      typingEl.classList.add('visible');
+      scrollBottom();
+
+      try {
+        const resp = await fetch(WEBHOOK_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'sendMessage',
+            chatInput: text,
+            sessionId: sessionId
+          })
+        });
+
+        let answer = '';
+        if (resp.ok) {
+          const data = await resp.json();
+          // n8n chat responses can be in different shapes
+          if (typeof data === 'string') {
+            answer = data;
+          } else if (data.output) {
+            answer = data.output;
+          } else if (data.text) {
+            answer = data.text;
+          } else if (Array.isArray(data) && data.length > 0) {
+            answer = data[0].output || data[0].text || JSON.stringify(data[0]);
+          } else {
+            answer = JSON.stringify(data);
+          }
+        } else {
+          answer = 'Sorry, I encountered an error (HTTP ' + resp.status + '). Please try again.';
+        }
+        addMessage('agent', answer);
+      } catch (err) {
+        addMessage('agent', 'Connection error: ' + err.message + '. Make sure the n8n workflow is active.');
+      }
+
+      typingEl.classList.remove('visible');
+      sending = false;
+      sendBtn.disabled = false;
+      userInput.focus();
+    }
+  </script>
+</body>
+</html>
