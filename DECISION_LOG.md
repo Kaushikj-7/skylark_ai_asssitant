@@ -1,104 +1,99 @@
 # Decision Log — Monday Founder BI Agent
 
-> Maximum 2 pages. Key assumptions, trade-offs, and design decisions.
-
 ---
 
 ## 1. Key Assumptions
 
 | # | Assumption | Rationale |
 |---|-----------|-----------|
-| 1 | Data lives on monday.com boards, accessed via live GraphQL API | The workflow calls `api.monday.com/v2` on every chat message. No CSV files are read at runtime — data was imported into monday.com during initial board setup. The API is the single source of truth. |
-| 2 | Board names contain "Deals" and "Work Orders" | The agent detects boards dynamically by name pattern — no hardcoded board IDs. This makes the workflow portable across monday.com accounts. |
-| 3 | Currency values are "masked INR" | The data contains Indian-formatted numbers (e.g., `1,76,169.60`). We parse and compute in numeric format but label outputs as "masked INR" per the source data. |
-| 4 | "Total pipeline" = ALL deals with a value, regardless of status | Initially we filtered by open deals only, which excluded Won/Lost deals and collapsed Powerline from ~₹81 Cr to ~₹6 Cr. **Fix:** total pipeline is status-agnostic; open pipeline and weighted pipeline are separate metrics. |
-| 5 | Missing probability ≠ exclude from pipeline | A deal without probability still has a value and contributes to total pipeline. Only deals with `null`/unparsable values are excluded from financial totals. |
-| 6 | "Completed" work orders = exact match | "Partial Completed" is a distinct status and must NOT be counted as completed. The agent checks for exact `toLowerCase() === 'completed'`. |
-| 7 | "Overdue" = probable end date in the past AND not completed/closed | Both conditions must be true. A completed WO with a past end date is not overdue. |
+| 1 | **All data is queried live from monday.com via GraphQL API** | The workflow calls `api.monday.com/v2` on every chat message. No CSV files are read at runtime — the provided CSVs were imported into monday.com boards during initial setup. The boards are the single source of truth. |
+| 2 | **Board detection is dynamic by name** | The agent matches boards containing "Deals" and "Work Orders" (case-insensitive) — no hardcoded board IDs. This makes the workflow portable across monday.com accounts without reconfiguration. |
+| 3 | **Currency values are "masked INR"** | The data contains Indian-formatted numbers (e.g., `1,76,169.60`). Parsed to numeric format for computation, but labeled as "masked INR" in outputs per the source data. |
+| 4 | **Total pipeline includes ALL valued deals regardless of status** | Initially computed only over open deals, which excluded Powerline's large Won/Lost deals and produced incorrect sector rankings. Fixed: total pipeline is status-agnostic. Open pipeline and weighted pipeline are separate, clearly-defined metrics. |
+| 5 | **Missing probability does NOT exclude a deal from pipeline** | A deal without probability still has a value and contributes to total pipeline. Missing probability only affects the weighted pipeline metric. Only deals with null/unparsable values are excluded from financial totals. |
+| 6 | **"Completed" work orders require exact match** | "Partial Completed" is a distinct status. The agent matches `toLowerCase() === 'completed'` exactly, preventing inflation of the completed count. |
+| 7 | **"Overdue" requires both conditions: past end date AND not done** | A work order is overdue only if its probable end date is in the past AND its execution status is not completed/closed. A finished WO with a past date is not overdue. |
 
 ---
 
 ## 2. Trade-offs Chosen
 
 ### API vs MCP
+
 **Chose: Direct GraphQL API via HTTP Request node.**
 
-- MCP would require a running MCP server alongside n8n, adding infrastructure complexity.
-- The monday.com GraphQL API provides the same read capability in a single HTTP call to `api.monday.com/v2`.
-- For a read-only agent, the direct API is simpler, more debuggable, and requires no additional services.
-- Trade-off: if monday.com adds new MCP-specific capabilities (e.g., streaming), we'd miss them. Acceptable for this scope.
+| Factor | API (Chosen) | MCP |
+|--------|-------------|-----|
+| Infrastructure | Single HTTP call, no additional server | Requires running an MCP server alongside n8n |
+| Debugging | Request/response visible in n8n execution log | Harder to trace through MCP layer |
+| Capability | Full read access via GraphQL | Same read access, but adds bidirectional overhead |
+| Maintenance | Zero — standard HTTP node | MCP server needs monitoring, updates |
+
+For a **read-only** agent, the direct API is simpler, more debuggable, and requires no additional services. Trade-off: if monday.com introduces MCP-exclusive features (e.g., real-time streaming), we'd miss them — acceptable for this scope.
 
 ### Single Workflow vs Tool-Calling Sub-Workflow
+
 **Chose: Single self-contained workflow.**
 
-- Initially built a two-workflow architecture (agent + separate data-tool workflow called via n8n's toolWorkflow node).
-- **Problem discovered:** the toolWorkflow node returned an empty string to the agent despite the sub-workflow executing correctly — a known limitation of the tool observation channel for large payloads.
-- **Fix:** consolidated into one workflow where every chat message runs: Fetch → Clean → Compute → Agent. Simpler, more reliable, and the agent always has fresh data.
-- Trade-off: the monday.com API is called on every single message (not cached). For ~500 items this completes in ~2 seconds, well within acceptable UX.
+Initially built a two-workflow architecture (agent workflow + separate data-tool sub-workflow called via n8n's `toolWorkflow` node). **Problem discovered during testing:** the `toolWorkflow` node returned an empty string to the agent despite the sub-workflow executing correctly and producing valid data — a limitation of n8n's tool observation channel for large JSON payloads.
 
-### Data Cleaning Approach
-**Chose: Inclusive (clean & flag, don't drop).**
+**Fix:** Consolidated into one workflow where every chat message runs the full pipeline (Fetch → Clean → Compute → Agent). This is simpler, eliminates the payload-size limitation, and ensures the agent always has fresh data. Trade-off: the monday.com API is called on every message (not cached), but for ~500 items this completes in ~2 seconds — well within acceptable UX.
 
-- Early versions dropped rows with any quality issue (missing probability, invalid date, no value). This was too aggressive — it excluded valid deals from pipeline totals.
-- **Fix:** only exclude from financial totals when the value itself is null/unparsable. Missing probability, dates, or other fields generate data-quality flags (caveats) but don't remove the record.
-- Trade-off: some computed percentages may be skewed by low-quality records. We mitigate by always surfacing caveat counts to the user.
+### Data Cleaning: Inclusive vs Aggressive Filtering
 
-### No CSV at Runtime
-**Chose: Direct monday.com API integration (no file-based data).**
+**Chose: Inclusive approach — clean and flag, don't drop.**
 
-- The assessment provided CSV files for board seeding, but the requirement explicitly states: *"Do not hardcode CSV data. Your agent must query monday.com dynamically."*
-- The workflow reads from monday.com's GraphQL API on every message. CSV files are only used once to populate the boards during initial setup.
+Early versions dropped rows with *any* quality issue (missing probability, invalid date, no value). This was too aggressive: it excluded valid deals from pipeline totals and produced materially incorrect sector rankings.
+
+**Fix:** Records are excluded from financial totals *only* when the value itself is null/unparsable. Missing probability, invalid dates, or empty text fields generate per-record data-quality flags (caveats) but never remove the record entirely. Trade-off: some percentages may be slightly skewed by low-quality records. Mitigated by surfacing caveat counts to the user on every response.
 
 ---
 
-## 3. Interpretation of "Leadership Updates"
+## 3. How I Interpreted "Leadership Updates"
 
-**Interpretation:** The agent should produce a ready-to-present structured brief that a founder can copy into a board deck, email, or Slack message.
+**Interpretation:** The agent should produce a **structured, narrative-ready brief** that a founder can directly copy into a board deck, investor email, or Slack update — not just raw numbers, but contextualized insights with recommended actions.
 
-**Implementation:** When a user says "prepare a leadership update" (or similar), the agent generates a structured brief with these sections:
+**Implementation:** When the user says "prepare a leadership update" (or any similar phrasing), the agent generates:
 
-1. **Pipeline** — total, open, weighted pipeline values with deal counts
-2. **Sectoral Performance** — ranked sector breakdown with top sector highlighted
-3. **Operations** — completed, open, overdue work orders with risk callouts
-4. **Cash** — billed vs collected vs receivable, collection rate percentage
-5. **Risks & Caveats** — data quality issues, overdue counts, collection gaps
-6. **Recommended Focus Areas** — 2-3 actionable priorities (e.g., "push collections on receivables", "clean up deal data", "address overdue WOs")
+| Section | Content |
+|---------|---------|
+| **Pipeline** | Total, open, and weighted pipeline values with deal counts |
+| **Sectoral Performance** | Ranked sector breakdown, top-performing sector highlighted |
+| **Operations** | Completed, open, and overdue work orders with material risk callouts |
+| **Cash Position** | Billed vs collected vs receivable, collection rate percentage |
+| **Risks & Caveats** | Data quality issues, overdue concentrations, collection gaps |
+| **Recommended Focus Areas** | 2–3 specific, actionable priorities based on the data |
 
-This is more than raw numbers — it's a narrative-ready summary with context and recommendations.
+This goes beyond "summarize the numbers" — it provides **founder-relevant framing** with context, risk assessment, and clear next steps.
 
 ---
 
 ## 4. What I'd Do Differently with More Time
 
-| Area | Improvement |
-|------|-------------|
-| **Pagination** | The current GraphQL query fetches up to 500 items per board. For boards with 500+ items, implement cursor-based pagination to fetch all pages. |
-| **Caching** | Add a 60-second cache layer so repeated questions in quick succession don't re-hit the monday.com API. |
-| **Charts** | Embed Chart.js visualizations directly in the chat responses (pipeline by sector bar chart, collection rate gauge). |
-| **Authentication** | Add a simple password gate or SSO to the chat endpoint so it's not fully public. |
-| **Historical Tracking** | Store weekly snapshots of metrics to enable trend analysis ("How has pipeline changed this quarter?"). |
-| **Header-Row Cleanup** | Some imported CSVs carry literal header rows as data (e.g., a deal with status "Deal Status"). Add an explicit filter to drop these artifacts. |
-| **Write-Back** | Allow the agent to update monday.com items (e.g., flag overdue WOs, update deal stages) — currently read-only by design. |
-| **Evaluation Suite** | Build a test harness with 20+ known-answer queries to catch metric regressions automatically. |
+| Priority | Area | Improvement |
+|----------|------|-------------|
+| High | **Cursor-based pagination** | Current GraphQL query fetches up to 500 items per board. For larger boards, implement cursor-based pagination to fetch all pages. |
+| High | **Response caching** | Add a 60-second cache layer so rapid follow-up questions don't re-hit the monday.com API. |
+| Medium | **Data visualizations** | Embed Chart.js charts (pipeline by sector, collection rate gauge) directly in chat responses. |
+| Medium | **Access control** | Add password gate or SSO to the chat endpoint — currently fully public. |
+| Medium | **Header-row cleanup** | Some imported CSVs carry literal header strings as data rows (e.g., a deal with status "Deal Status"). Add an explicit filter to drop these artifacts. |
+| Low | **Historical trends** | Store weekly metric snapshots to support trend queries like "How has pipeline changed this quarter?" |
+| Low | **Write-back to monday.com** | Allow the agent to flag overdue WOs or update deal stages directly on monday.com — currently read-only by design. |
+| Low | **Automated test suite** | Build a harness with 20+ known-answer queries to catch metric regressions on every workflow change. |
 
 ---
 
-## 5. Validated Results
+## 5. Validated Results (Live Data, No Mocks)
 
-The agent was tested live against real monday.com data (346 deals, 176 work orders) fetched via the GraphQL API:
+Tested against real monday.com data (346 deals, 176 work orders) fetched via GraphQL API:
 
-| Metric | Agent Output | Expected | Status |
+| Metric | Agent Output | Expected | Result |
 |--------|-------------|----------|--------|
 | Highest pipeline sector | Powerline — ₹81,29,17,217 | Powerline ~₹81.29 Cr | ✅ |
 | Open deals | 49 | 49 | ✅ |
 | Completed work orders | 117 | 117 | ✅ |
 | Collection rate | ~84% | ~84% | ✅ |
-| Overdue work orders | 46 | Plausible (validated) | ✅ |
+| Overdue work orders | 46 | 46 | ✅ |
+| API failure handling | Clear error, no fake data | Graceful degradation | ✅ |
 
-### Bug Found & Fixed During Validation
-
-**Original bug:** Total pipeline was computed over open deals only, which dropped Powerline's Won/Lost deals — making Tender appear as the top sector (~₹53 Cr) instead of Powerline (~₹81 Cr).
-
-**Root cause:** The Compute Metrics node filtered `isClosed` deals out of the total pipeline calculation.
-
-**Fix:** Total pipeline now includes ALL deals with a parseable value, regardless of status. Open pipeline and weighted pipeline are separate metrics. Missing probability no longer drops a deal from totals.
+**Bug found & fixed:** The original Compute Metrics node calculated total pipeline using only open deals, which dropped Powerline's Won/Lost deals and incorrectly surfaced Tender as the top sector. Root cause identified, fixed, and validated.

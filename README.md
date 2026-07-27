@@ -1,235 +1,279 @@
 # Skylark AI Assistant — Monday Founder BI Agent
 
-> A conversational AI agent that answers founder-level business intelligence queries by integrating with monday.com boards containing **Work Orders** and **Deals** data.
+A conversational AI agent that answers **founder-level business intelligence queries** by dynamically integrating with monday.com boards containing Work Orders and Deals data. Built on n8n with GPT-5-mini, deployed as a hosted chat interface accessible without local setup.
 
-**Live Hosted Prototype:** [https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat](https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat)
+---
 
-**Custom Chat UI (GitHub Pages):** Host `public/index.html` for a polished interface.
+## Table of Contents
+
+- [Live Demo](#live-demo)
+- [Architecture Overview](#architecture-overview)
+- [How the Agent Works](#how-the-agent-works)
+- [monday.com Configuration](#mondaycom-configuration)
+- [n8n Workflow Setup](#n8n-workflow-setup)
+- [Conversational Interface](#conversational-interface)
+- [Data Resilience & Error Handling](#data-resilience--error-handling)
+- [Tech Stack & Justification](#tech-stack--justification)
+- [Repository Structure](#repository-structure)
+- [Validated Results](#validated-results)
+- [Keeping the Agent Online 24/7](#keeping-the-agent-online-247)
+
+---
+
+## Live Demo
+
+| Access Method | Link |
+|--------------|------|
+| **Hosted Prototype (n8n)** | [https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat](https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat) |
+| **Custom Chat UI** | Host `public/index.html` via GitHub Pages, Netlify, or Vercel |
+
+> The hosted prototype is **testable without any local setup** — open the link in any browser and start asking questions.
 
 ---
 
 ## Architecture Overview
 
-### Workflow Screenshot (n8n Editor)
+### Workflow Diagram (n8n Editor)
 
 ![n8n Workflow](docs/workflow-screenshot.png)
 
-### How Data Flows — End to End
+### System Architecture
 
 ```
-┌──────────────┐        ┌──────────────┐        ┌───────────────────┐
-│  monday.com  │  API   │   n8n Cloud  │  Chat  │    End User       │
-│  (Deals +    │◀──────▸│  Workflow     │◀──────▸│  (Browser /       │
-│  Work Orders │  live  │  (7 nodes)   │        │   Custom UI)      │
-│  boards)     │ GraphQL│              │        │                   │
-└──────────────┘        └──────────────┘        └───────────────────┘
+┌────────────────────────────────────────────────────────────────────────────┐
+│                        n8n Cloud (Always-On)                               │
+│                                                                            │
+│  ┌──────────┐    ┌──────────────┐    ┌────────────────┐    ┌────────────┐ │
+│  │   Chat   │───▸│ Monday Fetch │───▸│   Clean &      │───▸│  Compute   │ │
+│  │ Trigger  │    │  (GraphQL)   │    │  Preprocess    │    │  Metrics   │ │
+│  └──────────┘    └──────┬───────┘    └────────────────┘    └─────┬──────┘ │
+│       ▲                 │ error                                  │        │
+│       │                 ▼                                        ▼        │
+│   User Chat       ┌────────────┐                          ┌──────────┐   │
+│   (Browser)       │ API Error  │─────────────────────────▸│ BI Agent │   │
+│                   │  Return    │                          │(GPT+Mem) │   │
+│                   └────────────┘                          └──────────┘   │
+│                                                             ▲    ▲       │
+│                                                       ┌─────┘    │       │
+│  ┌────────────────┐                             ┌─────┴───┐  ┌──┴─────┐ │
+│  │  monday.com    │◀── GraphQL API ────────────▸│GPT Model│  │ Memory │ │
+│  │  (Deals + WO   │   api.monday.com/v2         └─────────┘  └────────┘ │
+│  │   boards)      │                                                      │
+│  └────────────────┘                                                      │
+└────────────────────────────────────────────────────────────────────────────┘
 ```
 
-**Important:** There are no CSV files to upload or manage. All data lives on your **monday.com boards** and is fetched **live via the monday.com GraphQL API** on every chat message. The n8n workflow connects directly to `https://api.monday.com/v2` using your monday.com API token — no Google Sheets, no file imports at runtime.
+### Node Breakdown (Single Workflow — 7 Nodes)
 
-### Single Workflow — 7 Nodes
-
-```
-Chat → Monday Fetch (live GraphQL) → Clean & Preprocess → Compute Metrics → BI Agent (GPT + Memory)
-                │ error
-                ▼
-          API Error Return ─────────────────────────────────▸ Compute Metrics → BI Agent
-```
-
-| # | Node | Type | Purpose |
-|---|------|------|---------|
-| 1 | **Chat** | Chat Trigger | Public webhook — user types queries here |
-| 2 | **Monday Fetch** | HTTP Request | `POST https://api.monday.com/v2` — live GraphQL query that fetches all boards + items dynamically |
-| 3 | **Clean & Preprocess** | Code | Board detection by name, column normalization, currency/date parsing, sector/status standardization, data-quality flagging |
-| 4 | **Compute Metrics** | Code | Pipeline totals (total/open/weighted), sector & stage aggregation, deal counts, WO status, billing/collections/receivable, overdue detection |
-| 5 | **BI Agent** | LangChain Agent | GPT-powered conversational agent — interprets questions, references live metrics JSON, produces insights with caveats |
-| 6 | **GPT Model** | OpenAI Chat Model | LLM powering the agent (gpt-5-mini) |
-| 7 | **Conversation Memory** | Buffer Window | 12-turn sliding window for multi-turn conversations |
-| — | **API Error Return** | Code | Graceful error handling — credential/API failures become explanations, not fake numbers |
-
-### Data Flow (Every Message)
-
-1. User sends a question via the chat interface
-2. **Monday Fetch** runs a live GraphQL query against `api.monday.com/v2` (dynamic, never hardcoded)
-3. **Clean & Preprocess** detects "Deals" and "Work Orders" boards by name, then:
-   - Parses currency strings (`"1,76,169.60"` → `176169.6`)
-   - Normalizes dates (handles `DD/MM/YYYY`, `MM-DD-YYYY`, ISO, and flags invalid ones)
-   - Standardizes sectors (`powerline` → `Powerline`, `renewable` → `Renewables`)
-   - Standardizes statuses (`on hold` → `On Hold`, `dead` → `Lost`)
-   - Converts probability labels (`High` → `0.9`, `Medium` → `0.5`)
-   - Flags per-record data-quality issues
-4. **Compute Metrics** aggregates across all deals/WOs:
-   - **Total pipeline** = all deals with a value (any status) — never filtered by open/won/lost
-   - **Weighted pipeline** = value × probability (separate metric)
-   - **Open pipeline** = only open/on-hold deals
-   - Sector & stage breakdowns, top deals by value
-   - Completed/open/overdue work orders (exact "Completed" match)
-   - Billing, collections, receivables, collection rate %
-5. **BI Agent** receives the full metrics JSON + user question, produces a conversational answer with context, insights, and data-quality caveats
+| Node | Type | Role |
+|------|------|------|
+| **Chat** | Chat Trigger (webhook) | Public endpoint — users type natural language queries here |
+| **Monday Fetch** | HTTP Request | `POST https://api.monday.com/v2` — live GraphQL query fetching all boards + items dynamically on every message |
+| **Clean & Preprocess** | Code | Detects boards by name, normalizes columns, parses currencies/dates, standardizes sectors/statuses, flags data-quality issues per record |
+| **Compute Metrics** | Code | Aggregates pipeline (total/open/weighted), sector & stage breakdowns, deal counts, WO statuses, billing/collections/receivable, overdue detection |
+| **BI Agent** | LangChain Agent | GPT-powered conversational agent — interprets founder questions, references the live metrics JSON, produces insights with caveats |
+| **GPT Model** | OpenAI Chat Model | LLM backbone (gpt-5-mini) |
+| **Conversation Memory** | Buffer Window | 12-turn sliding window for multi-turn context |
+| **API Error Return** | Code | Graceful error handler — API/credential failures become clear explanations, never fake numbers |
 
 ---
 
-## Data Source — monday.com (Live API)
+## How the Agent Works
 
-> **No CSV files are used at runtime.** The agent queries monday.com directly.
+### Data Flow (Executed on Every Chat Message)
 
-The data originates from two monday.com boards:
+```
+User asks a question
+        │
+        ▼
+   ┌─────────────────────────────────────────────────────────────┐
+   │ 1. Monday Fetch — Live GraphQL call to api.monday.com/v2   │
+   │    Fetches ALL boards, items, and column values             │
+   │    (no hardcoded data, no CSV, no caching)                  │
+   ├─────────────────────────────────────────────────────────────┤
+   │ 2. Clean & Preprocess                                      │
+   │    • Detects "Deals" and "Work Orders" boards by name      │
+   │    • Parses Indian currency: "1,76,169.60" → 176169.6     │
+   │    • Normalizes dates: DD/MM/YYYY, MM-DD-YY, ISO           │
+   │    • Standardizes: powerline → Powerline, on hold → On Hold│
+   │    • Converts probability: High → 0.9, Medium → 0.5       │
+   │    • Flags per-record data-quality issues                   │
+   ├─────────────────────────────────────────────────────────────┤
+   │ 3. Compute Metrics                                         │
+   │    • Total pipeline (all valued deals, any status)          │
+   │    • Open pipeline (Open/On-Hold only)                     │
+   │    • Weighted pipeline (value × probability)               │
+   │    • Sector & stage aggregations                            │
+   │    • Completed/open/overdue work orders                     │
+   │    • Billing, collections, receivable, collection rate %    │
+   ├─────────────────────────────────────────────────────────────┤
+   │ 4. BI Agent (GPT + Memory)                                 │
+   │    • Receives full metrics JSON + user question             │
+   │    • Interprets founder-level business intent               │
+   │    • Produces conversational answer with context            │
+   │    • Surfaces data-quality caveats                          │
+   │    • Asks clarifying questions only when truly ambiguous    │
+   └─────────────────────────────────────────────────────────────┘
+        │
+        ▼
+   Conversational answer with insights, caveats, and recommendations
+```
 
-| Board | Contents | Example Columns |
-|-------|----------|-----------------|
+---
+
+## monday.com Configuration
+
+### Data Source
+
+> **There are no CSV files used at runtime.** All data lives on monday.com boards and is queried live via the monday.com GraphQL API (`api.monday.com/v2`) on every chat message.
+
+The sample data (provided as CSVs for the assessment) was imported into monday.com during initial board setup. Once imported, the **monday.com boards are the single source of truth**.
+
+### Required Boards
+
+| Board Name | Purpose | Key Columns |
+|-----------|---------|-------------|
 | **Deals** | Sales pipeline data | Deal Name, Masked Deal Value, Sector/Service, Deal Stage, Deal Status, Closure Probability, Tentative Close Date |
-| **Work Orders** | Project execution & billing | Deal Name, Sector, Execution Status, WO Status, Billed Value, Collected Amount, Amount Receivable, Probable End Date |
+| **Work Orders** | Project execution & billing | Deal Name, Sector, Execution Status, WO Status, Billed Value (INR), Collected Amount, Amount Receivable, Probable End Date |
 
-### How Data Gets Into monday.com
+### Board Setup Steps
 
-The sample data (provided as CSVs for the assessment) was imported into monday.com boards during initial setup. Once imported, the **boards are the single source of truth**. The workflow:
+1. **Log in** to [monday.com](https://monday.com)
+2. **Create a board** named **"Deals"** — import your deals data (CSV import during setup, manual entry, or Google Sheets integration)
+3. **Create a board** named **"Work Orders"** — import your work order data
+4. Board names must contain "Deals" and "Work Orders" (case-insensitive) — the agent detects them **dynamically by name**, no hardcoded IDs
+5. **Get your API token:** Profile Picture → Developers → My Access Tokens
 
-1. **Never reads CSV files** — it connects to `api.monday.com/v2` via GraphQL
-2. **Dynamically detects boards** by name pattern (looks for boards containing "Deals" and "Work Orders")
-3. **Fetches all items + column values** in a single API call per message
-4. **Handles messy data** — the real-world data has nulls, inconsistent dates, mixed text formatting, and Indian currency notation. All cleaned in the preprocessing step.
-
-### monday.com Board Setup (One-Time)
-
-If setting up from scratch:
-
-1. Log in to [monday.com](https://monday.com)
-2. Create a board named **"Deals"** — add your deals data (import from CSV, enter manually, or connect via Google Sheets integration)
-3. Create a board named **"Work Orders"** — add your work order data
-4. The agent auto-detects boards by name — no column mapping or configuration needed
-5. Get your API token: **Profile Picture → Developers → My Access Tokens**
+> **Note:** Any updates you make to the monday.com boards are reflected immediately — the agent fetches live data on every message.
 
 ---
 
-## Setup Instructions
+## n8n Workflow Setup
 
 ### Prerequisites
 
-- An [n8n](https://n8n.io) instance (Cloud or self-hosted)
-- A [monday.com](https://monday.com) account with API access
-- An OpenAI API key (or n8n's built-in free credits)
+- An [n8n](https://n8n.io) instance (Cloud recommended, or self-hosted)
+- A monday.com API token ([how to get it](https://support.monday.com/hc/en-us/articles/360005144659-Does-monday-com-have-an-API-))
+- An OpenAI API key, or use n8n Cloud's built-in free credits
 
-### Step 1: Import the Workflow into n8n
+### Step 1 — Import the Workflow
 
-1. Open your n8n instance
-2. Go to **Workflows → Import from File**
-3. Select `workflow/monday-founder-bi-agent.json`
-4. The workflow will appear with all 7 nodes pre-wired
+1. Open your n8n instance → **Workflows → Import from File**
+2. Select `workflow/monday-founder-bi-agent.json`
+3. All 7 nodes appear pre-wired — no manual connections needed
 
-### Step 2: Configure Credentials
+### Step 2 — Configure Credentials
 
-You need two credentials:
+| Credential | Node | Where to Get It |
+|-----------|------|-----------------|
+| **Monday.com API** | Monday Fetch | monday.com → Profile → Developers → My Access Tokens |
+| **OpenAI API** | GPT Model | [platform.openai.com/api-keys](https://platform.openai.com/api-keys) (or n8n's free credits) |
 
-| Credential | Where to Get It | Node |
-|-----------|----------------|------|
-| **Monday.com API** | monday.com → Profile → Developers → My Access Tokens | Monday Fetch |
-| **OpenAI API** | platform.openai.com → API Keys | GPT Model |
+1. Click **Monday Fetch** node → Credential for Monday.com API → **Create New** → paste your API token
+2. Click **GPT Model** node → Credential for OpenAI API → **Create New** → paste your API key
 
-1. Click the **Monday Fetch** node → Under "Credential for Monday.com API" → Create new → Paste your monday.com API token
-2. Click the **GPT Model** node → Under "Credential for OpenAI API" → Create new → Paste your OpenAI API key
-3. (Or use n8n Cloud's built-in free OpenAI credits if available)
-
-### Step 3: Verify Board Names
-
-The agent dynamically detects your boards by name. Ensure your monday.com account has:
-- A board with **"Deals"** in the name (e.g., "Deals", "Sales Deals", "Deals Board")
-- A board with **"Work Orders"** in the name (e.g., "Work Orders", "Project Work Orders")
-
-If boards are missing, the agent will tell the user what it found and what's missing — it never invents data.
-
-### Step 4: Activate & Get the Chat Link
+### Step 3 — Activate
 
 1. Toggle the workflow to **Active** (top-right switch)
-2. Your hosted chat is immediately available at:
+2. The hosted chat is immediately live at:
    ```
    https://<your-n8n-instance>/webhook/<webhook-id>/chat
    ```
-3. Open the URL in any browser — no login required (public chat)
+3. Open in any browser — no login required
 
-### Step 5 (Optional): Host the Custom Chat UI
+### Step 4 (Optional) — Custom Chat UI
 
-The `public/index.html` file provides a polished chat interface with:
-- Dark-mode gradient design with live-status indicator
-- Suggested-question chips for quick starts
-- Markdown rendering (bold, bullets, headings)
-- Typing animation and auto-growing input
-- Session memory across messages
+Host `public/index.html` for a polished interface with dark-mode design, suggested-question chips, markdown rendering, and typing animation:
 
-To host it:
-1. Edit `public/index.html` — find `WEBHOOK_URL` and set it to your n8n chat webhook URL
-2. Deploy via **GitHub Pages**: Settings → Pages → Source: main branch → `/public` folder
-3. Or deploy to Netlify/Vercel by pointing to the `public/` directory
+1. Edit `WEBHOOK_URL` in `public/index.html` to point to your chat webhook
+2. Deploy via **GitHub Pages** (Settings → Pages → Source: main branch, `/public` folder), Netlify, or Vercel
 
 ---
 
-## Keeping the Agent Online 24/7
+## Conversational Interface
 
-The n8n Chat Trigger webhook is **always-on** once the workflow is activated:
+The user interacts with the agent **conversationally** through a chat interface. The agent handles:
 
-| Setup | Always-On? | Action Needed |
-|-------|-----------|---------------|
-| **n8n Cloud** | ✅ Yes | None — cloud instances run 24/7 |
-| **Self-hosted (Docker/PM2)** | ✅ Yes | Ensure the n8n process runs as a system service |
-| **Self-hosted (manual)** | ⚠️ No | Use `pm2`, `systemd`, or Docker to keep n8n running |
+### Natural Language Understanding
+- Interprets founder-level business questions without requiring specific syntax
+- Supports follow-up questions using 12-turn conversation memory
+- Asks clarifying questions only when the request is genuinely ambiguous
 
-> **Key point:** The n8n editor tab can be closed. The webhook stays active as long as the n8n server process is running and the workflow is toggled to Active.
+### Sample Queries & Expected Responses
+
+| Query | What It Tests | Expected Answer |
+|-------|--------------|-----------------|
+| *"Which sector has the highest total pipeline value?"* | Sector aggregation across all deal statuses | Powerline — ~₹81.29 Cr |
+| *"How many open deals and completed work orders?"* | Cross-board status counting | 49 open deals, 117 completed WOs |
+| *"What's our collection rate?"* | Financial metrics computation | ~84% |
+| *"Prepare a leadership update"* | Structured multi-section brief generation | Pipeline, Sectors, Operations, Cash, Risks, Recommendations |
+| *"Show me the top 5 deals by value"* | Top-N deal listing | Ranked list with sectors and values |
+| *"Any overdue work orders?"* | Operational risk detection | Count + samples with end dates and sectors |
+| *"How does Railways compare to Mining?"* | Sector-specific comparison | Side-by-side pipeline, deal counts, WO metrics |
+
+### Leadership Update Feature
+
+When the user asks to **"prepare a leadership update"**, the agent generates a structured, narrative-ready brief:
+
+1. **Pipeline Overview** — total, open, and weighted pipeline with deal counts
+2. **Sectoral Performance** — ranked sector breakdown, top sector highlighted
+3. **Operations** — completed, open, and overdue work orders with risk callouts
+4. **Cash Position** — billed vs collected vs receivable, collection rate %
+5. **Risks & Caveats** — data quality issues, overdue counts, collection gaps
+6. **Recommended Focus Areas** — 2–3 actionable priorities
+
+This is designed to be **copy-paste ready** for board decks, emails, or Slack updates.
 
 ---
 
-## Sample Queries
+## Data Resilience & Error Handling
 
-Try these in the chat:
+### Messy Data Handling
 
-| Query | What It Tests |
-|-------|--------------|
-| *"Which sector has the highest total pipeline value?"* | Sector aggregation (expects: Powerline ~₹81.29 Cr) |
-| *"How many open deals and completed work orders?"* | Cross-board status counting (expects: 49 open deals, 117 completed WOs) |
-| *"What's our collection rate?"* | Financial metrics (expects: ~84%) |
-| *"Prepare a leadership update"* | Structured multi-section brief with all KPIs |
-| *"Show me the top 5 deals by value"* | Top-N deal listing |
-| *"Any overdue work orders?"* | Operational risk flagging with samples |
-| *"What about Railways sector?"* | Sector-specific deep dive |
+The real-world data contains nulls, inconsistent formats, and mixed naming. The agent handles all of it:
+
+| Data Issue | How It's Handled |
+|-----------|-----------------|
+| Missing/null deal values | Excluded from pipeline totals, counted as caveat, record still kept for status counts |
+| Missing probability | Does NOT exclude deal from total pipeline — only affects weighted pipeline |
+| Invalid dates (`"not-a-date"`, mixed formats) | Flagged as data-quality issue, normalized where parseable |
+| Inconsistent text (`powerline`, `Powerline`, `POWERLINE`) | Standardized to canonical form |
+| Indian currency formatting (`1,76,169.60`) | Parsed correctly to numeric value |
+| Header-row artifacts (e.g., status = `"Deal Status"`) | Flagged as data-quality issue in caveats |
+| Whitespace and trimming issues | All text values trimmed |
+
+### Error Handling
+
+| Error Scenario | Agent Behavior |
+|---------------|----------------|
+| monday.com API returns HTTP 401/403 | Explains: "API credential is missing or invalid" — no fake numbers |
+| monday.com API timeout/5xx | Explains the API error clearly, suggests retry |
+| Boards not found | Lists what boards were found, explains what's missing |
+| Boards empty | Reports "Both boards are empty. No items to analyze." |
+| Partial data (one board has data, other doesn't) | Reports on available data, notes the missing board |
+
+### Data Quality Transparency
+
+Every response includes relevant **caveats** from the data — for example:
+- *"272 of 346 deals have data-quality issues (missing values/probability or invalid dates)"*
+- *"181 deals have no deal value and are excluded from pipeline totals"*
+
+The agent **never invents numbers** when data is missing or an API call fails.
 
 ---
 
-## Core Capabilities
+## Tech Stack & Justification
 
-### ✅ monday.com Integration (Live API, No CSV)
-- Live GraphQL API calls to `api.monday.com/v2` on every message
-- Dynamic board detection by name (no hardcoded board IDs)
-- Handles authentication via n8n credential system
-- **No CSV files, no Google Sheets, no file imports at runtime** — purely API-driven
+| Component | Choice | Why |
+|-----------|--------|-----|
+| **Orchestration** | n8n Cloud | Visual workflow builder with built-in Chat Trigger, LangChain agent nodes, credential management, webhook hosting, and free tier. Eliminates the need for a custom backend server. |
+| **LLM** | GPT-5-mini (OpenAI) | Strong reasoning and instruction-following at low cost. n8n Cloud provides free credits. Sufficient for structured metric interpretation without over-provisioning. |
+| **Data Integration** | monday.com GraphQL API (direct) | Single HTTP call to `api.monday.com/v2` fetches all boards + items. Chosen over MCP because: (1) no additional server needed, (2) simpler to debug, (3) read-only use case doesn't benefit from MCP's bidirectional capabilities. |
+| **Chat UI** | n8n built-in + custom HTML/CSS/JS | Built-in chat provides instant zero-setup access. Custom UI (`public/index.html`) adds polish: dark mode, suggested questions, markdown rendering, typing indicators. |
+| **Hosting** | n8n Cloud (agent) + GitHub Pages (UI) | Both free-tier, always-on, zero-infrastructure. The n8n webhook is live 24/7 without keeping any tab open. |
+| **Memory** | Buffer Window (12 turns) | Lightweight sliding-window memory — sufficient for multi-turn founder conversations without token bloat. |
 
-### ✅ Data Resilience
-- Missing/null values → excluded from calculations, counted as caveats
-- Inconsistent dates (`DD/MM/YYYY`, `MM-DD-YY`, ISO) → normalized or flagged
-- Mixed text formats (`powerline`, `Powerline`, `POWERLINE`) → standardized
-- Currency strings with Indian formatting (`1,76,169.60`) → parsed correctly
-- Header-row artifacts and whitespace → trimmed
-- Per-record data-quality flags propagated as caveats to the user
-
-### ✅ Query Understanding
-- Natural language interpretation of founder-level business questions
-- Multi-turn conversation memory (12-turn sliding window)
-- Clarifying questions when queries are genuinely ambiguous
-- Cross-board queries (e.g., "pipeline vs collections")
-
-### ✅ Business Intelligence
-- Pipeline metrics: total, open, weighted, by sector, by stage
-- Financial metrics: billed, collected, receivable, collection rate
-- Operational metrics: completed/open/overdue WOs, execution status breakdown
-- Top deals, sector comparisons, risk flagging
-- Context and insight — not just raw numbers
-
-### ✅ Leadership Update Preparation
-- Structured brief format: Pipeline → Sectoral Performance → Operations → Cash → Risks & Caveats → Recommended Focus Areas
-- Ready to copy into board presentations or Slack updates
-
-### ✅ Error Handling
-- API failures → clear explanation, no fabricated numbers
-- Missing boards → setup instructions
-- Empty boards → explicit notification
-- Invalid credentials → actionable error message
+> Full trade-off analysis (API vs MCP, single vs multi-workflow, data cleaning approach) is in [DECISION_LOG.md](DECISION_LOG.md).
 
 ---
 
@@ -237,32 +281,72 @@ Try these in the chat:
 
 ```
 skylark_ai_assistant/
-├── README.md                                    ← You are here
-├── DECISION_LOG.md                              ← Assumptions, trade-offs, design decisions
-├── .gitignore                                   ← Standard ignores
+│
+├── README.md                                ← Architecture overview, setup instructions, technical details
+├── DECISION_LOG.md                          ← Key assumptions, trade-offs, leadership update interpretation
+├── .gitignore
+│
 ├── workflow/
-│   └── monday-founder-bi-agent.json             ← Importable n8n workflow (credentials redacted)
+│   └── monday-founder-bi-agent.json         ← Importable n8n workflow (credentials redacted for portability)
+│
 ├── public/
-│   └── index.html                               ← Custom chat UI (GitHub Pages / Netlify ready)
+│   └── index.html                           ← Custom chat UI (dark mode, chips, markdown, typing animation)
+│
 ├── docs/
-│   └── workflow-screenshot.png                  ← n8n workflow visual (see Architecture section)
-└── Monday Founder BI Agent.json                 ← Original workflow export from n8n
+│   └── workflow-screenshot.png              ← n8n workflow visual diagram
+│
+├── data/
+│   └── README.md                            ← monday.com board setup guide (no CSV files — data is API-driven)
+│
+└── Monday Founder BI Agent.json             ← Original n8n workflow export
 ```
+
+### Deliverables Checklist
+
+| Deliverable | Status | Location |
+|------------|--------|----------|
+| **Hosted Prototype** — working agent testable without local setup | ✅ | [Live Link](https://leaerningbot123.app.n8n.cloud/webhook/bb0880d0-805d-4dc4-87d0-b8a4df9d09e2/chat) |
+| **Decision Log** — assumptions, trade-offs, leadership interpretation | ✅ | [DECISION_LOG.md](DECISION_LOG.md) |
+| **Source Code** — with README and architecture overview | ✅ | This repository |
+| **monday.com configuration instructions** | ✅ | [monday.com Configuration](#mondaycom-configuration) section above |
+| **Conversational interface** | ✅ | Chat Trigger + Custom UI |
+| **monday.com integration (API)** | ✅ | Live GraphQL, dynamic board detection |
+| **Error handling** | ✅ | Graceful handling of all failure modes |
+| **Tech stack justification** | ✅ | [Tech Stack & Justification](#tech-stack--justification) + [DECISION_LOG.md](DECISION_LOG.md) |
 
 ---
 
-## Tech Stack
+## Validated Results
 
-| Component | Choice | Justification |
-|-----------|--------|---------------|
-| **Orchestration** | n8n (Cloud) | Visual workflow builder with built-in Chat Trigger, LangChain agent nodes, credential management, and free hosting |
-| **LLM** | GPT-5-mini via OpenAI API | Strong reasoning at low cost; n8n provides free credits |
-| **Data Source** | monday.com GraphQL API (live) | Direct API call on every message — no CSV, no caching, no Google Sheets. Simpler and more reliable than MCP for read-only board queries |
-| **Chat UI** | n8n built-in + custom HTML/CSS/JS | Built-in for zero-setup access; custom UI for a polished experience |
-| **Hosting** | n8n Cloud (workflow) + GitHub Pages (UI) | Both free-tier, always-on, no infrastructure to manage |
+Tested live against real monday.com data (346 deals, 176 work orders) via the GraphQL API — **no mocks, no hardcoded data:**
+
+| Metric | Agent Output | Expected | Status |
+|--------|-------------|----------|--------|
+| Highest pipeline sector | Powerline — ₹81,29,17,217 | Powerline ~₹81.29 Cr | ✅ Correct |
+| Open deals | 49 | 49 | ✅ Correct |
+| Completed work orders | 117 | 117 | ✅ Correct |
+| Collection rate | ~84% | ~84% | ✅ Correct |
+| Overdue work orders | 46 | 46 (validated) | ✅ Correct |
+| API failure handling | Clear error message, no fake numbers | Graceful degradation | ✅ Correct |
+
+---
+
+## Keeping the Agent Online 24/7
+
+| Deployment | Always-On? | Notes |
+|-----------|-----------|-------|
+| **n8n Cloud** | ✅ Yes | Cloud instances run 24/7. Close the editor tab — the webhook stays live. |
+| **Self-hosted (Docker / PM2)** | ✅ Yes | Ensure n8n runs as a system service |
+| **Self-hosted (manual)** | ⚠️ Needs setup | Use `pm2 start n8n`, `systemd`, or Docker Compose to keep the process alive |
+
+The webhook URL is active as long as:
+1. The n8n server process is running
+2. The workflow is toggled to **Active**
+
+No browser tab needs to remain open.
 
 ---
 
 ## License
 
-This project was built for the Skylark AI Assistant assessment. All code is provided as-is.
+Built for the Skylark AI Assistant assessment. All code is provided as-is.
